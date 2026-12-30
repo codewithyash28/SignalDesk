@@ -1,0 +1,103 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SignalDesk · Audio inspector</title><style>*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}main{width:min(1160px,92%);margin:0 auto 45px}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header,footer{padding:22px 0;border-bottom:1px solid var(--edge)}footer{border-top:1px solid var(--edge);border-bottom:0;margin-top:36px}small,footer,label,output{font:600 12px/1.6 ui-monospace,Consolas,monospace;letter-spacing:.07em;text-transform:uppercase}h1{letter-spacing:-.065em;font-size:clamp(38px,5vw,72px);line-height:1.07;margin:36px 0 12px}p{margin:0 0 26px;max-width:68ch}button,select{font:600 14px system-ui;cursor:pointer;background:transparent;color:inherit;border:1px solid var(--edge);border-radius:10px;min-height:44px;padding:10px 16px}button:hover,select:hover{border-color:var(--ink)}button.active,button[aria-pressed=true]{background:var(--pop);color:var(--bg);border-color:var(--pop)}:focus-visible{outline:3px solid var(--pop);outline-offset:3px}.brand{font-size:23px;letter-spacing:-1px;font-weight:800}.tools{display:flex;gap:8px;flex-wrap:wrap}input{accent-color:var(--pop);width:100%;margin:14px 0}a{color:inherit}details{margin-top:24px}summary{cursor:pointer;font-weight:600}details p{margin-top:12px}
+:root{--ink:#e8eaf3;--bg:#10111a;--pop:#a1f8d7;--edge:#383947}em{color:var(--pop);font-style:normal}p,footer{color:#adafc5}section{padding:20px;background:#191b28;border:1px solid var(--edge);border-radius:18px;margin:20px 0}canvas{display:block;width:100%;height:200px;margin:12px 0}#wave{touch-action:none;height:144px;cursor:crosshair}output{color:var(--pop);font-size:15px}b{overflow-wrap:anywhere}#info{margin:10px 0;font-size:14px}#time{margin:0}.axis{display:flex;justify-content:space-between;color:#b1b5cd;font:12px monospace}h1{font-size:clamp(36px,5vw,64px)}
+</style></head><body><main><header><span class="brand"><em>∿</em> SignalDesk</span><small>Local audio inspector / 01</small></header>
+<h1>See inside <em>sound.</em></h1><p>Pick a recording or explore a synthetic sweep. Drag across the waveform to inspect a single moment.</p>
+<div class="row"><div class="tools"><button class="active" id="open">Open audio file</button><input id="file" type="file" accept="audio/*" hidden><button id="demo">Test sweep</button></div><button id="csv">Export spectrum ↓</button></div>
+<section><div class="row"><b id="title"></b><output id="pos"></output></div><p id="info" role="status"></p><canvas id="wave" width="1200" height="200" aria-label="Waveform"></canvas><input id="time" type="range" min="0" max="10000" value="5000" aria-label="Inspection time"><div class="axis"><span>0 s</span><span id="length"></span></div></section>
+<section><div class="row"><small>Frequency / dBFS</small><output id="peak"></output></div><canvas id="freq" width="1200" height="200" aria-label="Spectrum"></canvas><div class="axis" id="scale"></div></section>
+<details><summary>How to read the scope</summary><p>Each horizontal line marks 20 dB, from 0 at the top to −100 at the bottom. Frequency uses a log scale from 20 Hz to Nyquist. The peak reports the strongest non-DC bin. Only the first channel is inspected. Audio stays in this browser and is never played.</p></details>
+<footer>Web Audio · Canvas · FFT <span>Yash Choubey</span></footer></main>
+<script id="engine">
+function spectrum(data,center,rate){
+ const n=4096,re=new Float64Array(n),im=new Float64Array(n)
+ for(let i=0;i<n;i++)re[i]=(data[center+i-2048]||0)*(.5-.5*Math.cos(2*Math.PI*i/n))
+ for(let i=1,j=0;i<n;i++){
+   let bit=n>>1
+   for(;j&bit;bit>>=1)j^=bit
+   j^=bit
+   if(i<j)[re[i],re[j]]=[re[j],re[i]]
+ }
+ for(let size=2;size<=n;size*=2){
+   for(let k=0;k<size/2;k++){
+     const a=-2*Math.PI*k/size,c=Math.cos(a),s=Math.sin(a)
+     for(let u=k;u<n;u+=size){
+       const v=u+size/2,x=c*re[v]-s*im[v],y=s*re[v]+c*im[v]
+       re[v]=re[u]-x;im[v]=im[u]-y;re[u]+=x;im[u]+=y
+     }
+   }
+ }
+ const bins=Array.from({length:2048},(_,i)=>20*Math.log10(Math.max(1e-6,Math.hypot(re[i],im[i])*(i?4:2)/n)))
+ let best=1
+ for(let i=2;i<bins.length;i++)if(bins[i]>bins[best])best=i
+ return {bins,peak:bins[best]>-100?best*rate/n:null}
+}
+</script>
+<script>
+const $=id=>document.getElementById(id)
+let data,rate,trace,frame,request=0
+function load(samples,hz,name){
+ data=samples;rate=hz
+ trace=Array.from({length:1200},(_,i)=>{
+   const a=Math.floor(i*data.length/1200),b=Math.max(a+1,Math.floor((i+1)*data.length/1200))
+   let min=Infinity,max=-Infinity
+   for(let j=a;j<b;j++){min=Math.min(min,data[j]);max=Math.max(max,data[j])}
+   return [min,max]
+ })
+ $('title').textContent=name;$('time').value=5000
+ $('info').textContent=hz.toLocaleString()+' Hz · Channel 1 · '+(hz/4096).toFixed(2)+' Hz per bin'
+ $('length').textContent=(data.length/hz).toFixed(3)+' s'
+ $('scale').innerHTML=Array.from({length:5},(_,i)=>'<span>'+Math.round(20*(hz/40)**(i/4))+' Hz</span>').join('')
+ paint()
+}
+function grid(id){
+ const c=$(id).getContext('2d')
+ c.clearRect(0,0,1200,200);c.fillStyle='#343647'
+ for(let x=0;x<1200;x+=150)c.fillRect(x,0,1,200)
+ for(let y=0;y<200;y+=40)c.fillRect(0,y,1200,1)
+ return c
+}
+function paint(){
+ const ratio=$('time').value/10000,center=Math.round(ratio*(data.length-1)),c=grid('wave')
+ c.fillStyle='#9d9af9'
+ trace.forEach(([lo,hi],i)=>c.fillRect(i,100-hi*96,1,Math.max(1,(hi-lo)*96)))
+ c.fillStyle='#a1f8d7';c.fillRect(Math.min(1197,ratio*1200),0,3,200)
+ $('pos').textContent=(center/rate).toFixed(3)+' s'
+ frame=spectrum(data,center,rate)
+ $('peak').textContent=frame.peak?'Peak '+frame.peak.toFixed(1)+' Hz':'No peak above −100 dBFS'
+ const d=grid('freq')
+ d.strokeStyle='#a1f8d7';d.lineWidth=2;d.beginPath()
+ frame.bins.forEach((db,i)=>{
+   const hz=i*rate/4096
+   if(hz>=20)d.lineTo(1200*Math.log(hz/20)/Math.log(rate/40),Math.min(199,Math.max(1,-db*2)))
+ });d.stroke()
+}
+function demo(){
+ request++
+ load(Float32Array.from({length:192000},(_,i)=>.74*Math.sin(2*Math.PI*(120*i/48000+240*(i/48000)**2))),48000,'Sweep · 120 → 2,040 Hz')
+}
+$('demo').onclick=demo;$('open').onclick=()=>$('file').click()
+$('file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return
+ const id=++request;e.target.value=''
+ if(file.size>15000000){$('info').textContent='Choose a smaller file (15 MB max).';return}
+ let audio
+ try{
+   $('info').textContent='Decoding locally…'
+   audio=new AudioContext()
+   const buffer=await audio.decodeAudioData(await file.arrayBuffer())
+   if(id===request)load(buffer.getChannelData(0),buffer.sampleRate,file.name)
+ }catch{if(id===request)$('info').textContent='Could not decode audio. Try a short WAV file.'}
+ finally{if(audio)await audio.close()}
+}
+$('time').oninput=paint
+function seek(e){const b=$('wave').getBoundingClientRect();$('time').value=(e.clientX-b.left)/b.width*10000;paint()}
+$('wave').onpointerdown=e=>{$('wave').setPointerCapture(e.pointerId);seek(e)}
+$('wave').onpointermove=e=>{if($('wave').hasPointerCapture(e.pointerId))seek(e)}
+$('csv').onclick=()=>{
+ const text='frequency_hz,dbfs\n'+frame.bins.map((db,i)=>i*rate/4096+','+db.toFixed(5)).join('\n')
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));a.download='spectrum.csv';a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+demo()
+</script></body></html>
